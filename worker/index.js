@@ -48,6 +48,8 @@ const CACHE_TTLS = [
   [/^\/api\/scan-stats\/timeseries$/, 300],
   [/^\/api\/scan-stats$/, 300],
   [/^\/api\/scans$/, 120],
+  [/^\/api\/scans\//, 120],
+  [/^\/api\/observations$/, 60],
   [/^\/api\/upstream$/, 300],
   [/^\/api\/analytics\//, 300],
   [/^\/api\/campaigns$/, 300],
@@ -77,7 +79,8 @@ function cacheTtl(pathname) {
   return 0
 }
 
-function apiCache() {
+function apiCache(env) {
+  if (env && env.API_CACHE_STORE) return env.API_CACHE_STORE
   return typeof caches !== 'undefined' && caches.default ? caches.default : null
 }
 
@@ -95,7 +98,7 @@ function isSearchRequest(url) {
 
 async function cachedApi(request, env, ctx, url) {
   const ttl = cacheTtl(url.pathname)
-  const cache = apiCache()
+  const cache = apiCache(env)
   if (!ttl || !cache || env.API_CACHE === 'off' || request.method !== 'GET') {
     return handleApi(request, env, url)
   }

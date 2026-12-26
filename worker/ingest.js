@@ -53,9 +53,26 @@ function publicKeyFor(env, keyId) {
   return current.pem || previous.pem
 }
 
+// One imported key per isolate/key blob: importing on every ingest spent CPU
+// on an operation whose result never changes.
+const importedKeys = new Map()
+
 async function importPublicKey(spkiB64) {
-  const der = b64ToBytes(spkiB64)
-  return crypto.subtle.importKey('spki', der, { name: 'Ed25519' }, false, ['verify'])
+  const cached = importedKeys.get(spkiB64)
+  if (cached) return cached
+  const pending = (async () => {
+    const der = b64ToBytes(spkiB64)
+    return crypto.subtle.importKey('spki', der, { name: 'Ed25519' }, false, ['verify'])
+  })()
+  importedKeys.set(spkiB64, pending)
+  try {
+    const key = await pending
+    importedKeys.set(spkiB64, key)
+    return key
+  } catch (error) {
+    importedKeys.delete(spkiB64)
+    throw error
+  }
 }
 
 /**
@@ -151,7 +168,7 @@ export async function ingestDocument(env, rawBody, headers) {
     row = parseNotification({
       id: verdict.id, time: verdict.time, event: 'message', topic: '',
       title, message: text,
-    })
+    }, payload)
   } catch {
     return { ok: false, status: 400, error: 'malformed' }
   }
@@ -164,7 +181,7 @@ export async function ingestDocument(env, rawBody, headers) {
     signedAt: verdict.signedAt,
     signature: verdict.signature,
     bodySha256,
-  })
+  }, payload)
   await noteIngest(env)
   return { ok: true, status: 200, stored, id: verdict.id }
 }

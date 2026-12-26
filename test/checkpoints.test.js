@@ -21,6 +21,7 @@ async function seed(count = 3) {
   await env.DB.exec('DELETE FROM notifications')
   await env.DB.exec('DELETE FROM feed_checkpoints')
   await env.DB.exec('DELETE FROM feed_checkpoint_leaves')
+  await env.DB.exec('DELETE FROM feed_checkpoint_levels')
   await env.DB.exec('UPDATE feed_checkpoint_state SET last_rowid = 0, last_root = "", last_checkpoint_id = "" WHERE id = 1')
   for (let i = 1; i <= count; i += 1) {
     await env.DB.prepare(
@@ -102,6 +103,21 @@ describe('signed checkpoints', () => {
     const health = await (await SELF.fetch('https://example.com/health')).json()
     expect(health.checkpoint.id).toBe(id)
     expect(health.checkpoint.fresh).toBe(false)
+  })
+
+  it('rebuilds a proof from leaves for a checkpoint without stored levels', async () => {
+    const { env: e } = await keys()
+    const result = await runCheckpoint(e, 1777723300)
+    const id = result.checkpoint.id
+    const levels = await env.DB.prepare(
+      'SELECT COUNT(*) AS count FROM feed_checkpoint_levels WHERE checkpoint_id = ?'
+    ).bind(id).first()
+    expect(levels.count).toBe(1)
+    await env.DB.prepare('DELETE FROM feed_checkpoint_levels WHERE checkpoint_id = ?').bind(id).run()
+    const proof = await (await SELF.fetch(
+      `https://example.com/api/checkpoints/${encodeURIComponent(id)}/proof?slug=${encodeURIComponent('2026-05-02/120002')}`
+    )).json()
+    expect(await verifyProof(proof.leaf_hash, proof.audit_path, proof.root_hash)).toBe(true)
   })
 
   it('is a no-op when there are no new rows', async () => {

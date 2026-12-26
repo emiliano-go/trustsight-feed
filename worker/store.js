@@ -7,9 +7,12 @@ import { normalizeScanDocument } from './scans.js'
 
 const MAX_BATCH_STATEMENTS = 100
 
-async function insertRow(env, row, slug, verification = null) {
-  let payload = {}
-  try { payload = JSON.parse(row.payload || '{}') } catch { /* keep {} */ }
+async function insertRow(env, row, slug, verification = null, parsedPayload = null) {
+  let payload = parsedPayload
+  if (!payload || typeof payload !== 'object') {
+    payload = {}
+    try { payload = JSON.parse(row.payload || '{}') } catch { /* keep {} */ }
+  }
   const events = buildEventIndex(payload)
   const statements = [
     env.DB.prepare(
@@ -56,6 +59,12 @@ async function insertRow(env, row, slug, verification = null) {
        VALUES (?, ?, ?, ?)`
     ).bind(event.indicator, event.package, row.time, slug))
   }
+  for (const packageName of events.packages) {
+    statements.push(env.DB.prepare(
+      `INSERT OR IGNORE INTO notification_packages (package, slug, time)
+       VALUES (?, ?, ?)`
+    ).bind(packageName, slug, row.time))
+  }
   for (const event of events.rules) {
     statements.push(env.DB.prepare(
       `INSERT OR IGNORE INTO rule_events
@@ -84,7 +93,7 @@ async function insertRow(env, row, slug, verification = null) {
  * the row is not ours or already present (idempotent on the row id, which is
  * the natural dedupe key for both sources).
  */
-export async function storeRow(env, row, verification = null) {
+export async function storeRow(env, row, verification = null, parsedPayload = null) {
   if (!row.id) return false
   // The feed is public; only store documents the watcher marks as its own.
   if (!isTrustSightNotification(row)) return false
@@ -114,7 +123,7 @@ export async function storeRow(env, row, verification = null) {
     ? { ...verification, bodySha256: null }
     : verification
   try {
-    await insertRow(env, row, slug, stored)
+    await insertRow(env, row, slug, stored, parsedPayload)
   } catch (err) {
     const message = String(err && err.message)
     if (/UNIQUE constraint failed: notifications\.body_sha256/.test(message)) {
@@ -122,7 +131,7 @@ export async function storeRow(env, row, verification = null) {
     }
     // A concurrent same-second writer took the slug between read and insert.
     if (!/UNIQUE constraint failed: notifications\.slug/.test(message)) throw err
-    await insertRow(env, row, `${row.slug}-${row.id}`, stored)
+    await insertRow(env, row, `${row.slug}-${row.id}`, stored, parsedPayload)
   }
   return true
 }
