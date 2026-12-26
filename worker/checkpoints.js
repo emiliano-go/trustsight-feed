@@ -15,12 +15,22 @@ function b64ToBytes(value) {
 }
 
 function bytesToHex(bytes) {
-  return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+  const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)
+  const hex = new Array(view.length)
+  const digits = '0123456789abcdef'
+  for (let i = 0; i < view.length; i += 1) {
+    const byte = view[i]
+    hex[i] = digits[byte >> 4] + digits[byte & 15]
+  }
+  return hex.join('')
 }
 
 function hexToBytes(hex) {
   const out = new Uint8Array(hex.length / 2)
-  for (let i = 0; i < out.length; i += 1) out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16)
+  const nibble = (code) => (code <= 57 ? code - 48 : (code | 32) - 87)
+  for (let i = 0; i < out.length; i += 1) {
+    out[i] = (nibble(hex.charCodeAt(i * 2)) << 4) | nibble(hex.charCodeAt(i * 2 + 1))
+  }
   return out
 }
 
@@ -152,7 +162,8 @@ async function checkpointLocked(env, nowSeconds) {
 
   const leaves = []
   for (const row of rows) leaves.push(await leafHash(row))
-  const root = await merkleRoot(leaves)
+  const levels = await merkleLevels(leaves)
+  const root = levels[levels.length - 1][0]
   const throughRowid = Number(rows[rows.length - 1].rowid)
   const checkpoint = {
     id: `cp-${nowSeconds}-${throughRowid}`,
@@ -194,6 +205,13 @@ async function checkpointLocked(env, nowSeconds) {
     await env.DB.batch(batch)
   }
   await env.DB.batch([
+    ...Array.from({ length: Math.max(0, levels.length - 2) }, (_, offset) => {
+      const level = offset + 1
+      return env.DB.prepare(
+        `INSERT INTO feed_checkpoint_levels (checkpoint_id, level, hashes_json)
+         VALUES (?, ?, ?)`
+      ).bind(checkpoint.id, level, JSON.stringify(levels[level]))
+    }),
     env.DB.prepare(
       `UPDATE feed_checkpoints SET complete = 1 WHERE id = ?`
     ).bind(checkpoint.id),

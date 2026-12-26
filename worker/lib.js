@@ -18,11 +18,14 @@ export function baseSlug(time) {
  * does not parse is still stored: `message_raw` keeps the bytes and `payload`
  * stays `{}`, so a parse failure never loses a notification.
  */
-export function parseNotification(msg) {
+export function parseNotification(msg, preParsedPayload) {
   const time = Number(msg.time) || 0
   let payload = {}
   let parseError = false
-  if (typeof msg.message === 'string' && msg.message.length) {
+  if (preParsedPayload !== undefined && preParsedPayload !== null
+      && typeof preParsedPayload === 'object') {
+    payload = preParsedPayload
+  } else if (typeof msg.message === 'string' && msg.message.length) {
     try {
       payload = JSON.parse(msg.message)
     } catch {
@@ -355,12 +358,41 @@ export function ruleEvents(payload) {
 }
 
 /** The complete event index for one notification. */
+/**
+ * Every package a notification names, exactly as `packageFacts` sees it.
+ *
+ * Package history used to start from an FTS prefix lookup and parse up to 500
+ * full payloads to keep only the exact matches.  This normalized list gives
+ * the same membership as an indexed lookup.
+ */
+export function packageMentions(payload) {
+  const p = payload || {}
+  const found = new Set()
+  const add = (value) => {
+    if (typeof value !== 'string') return
+    const name = value.slice(0, 255)
+    if (name) found.add(name)
+  }
+  for (const item of p.alerts || []) add(item && item.package)
+  for (const item of p.over_threshold || []) add(item && item.package)
+  for (const item of p.refusals || []) add(item && item.package)
+  for (const item of p.ioc_matches || []) add(item && item.package)
+  for (const cluster of alertingClusters(p)) {
+    for (const member of cluster.members || []) add(member)
+  }
+  for (const item of p.impersonation || []) {
+    for (const member of (item && item.members) || []) add(member)
+  }
+  return [...found]
+}
+
 export function buildEventIndex(payload) {
   // A notification is bounded, but a hostile document can still name many
   // members.  Cap each derived index so one ingest cannot turn into an
   // unbounded D1 batch; the notification itself remains complete.
   const MAX_EVENTS = 200
   return {
+    packages: packageMentions(payload || {}).slice(0, MAX_EVENTS),
     campaigns: campaignEvents(payload || {}).slice(0, MAX_EVENTS),
     maintainers: maintainerEvents(payload || {}).slice(0, MAX_EVENTS),
     iocs: iocEvents(payload || {}).slice(0, MAX_EVENTS),
@@ -697,23 +729,53 @@ function fuzzyAllowance(length) {
   return 3
 }
 
+// Three reusable rows for the dynamic program below.  fuzzyScore is
+// synchronous and one request at a time in an isolate, so reusing the buffers
+// avoids allocating an (a.length x b.length) matrix for every word pair.
+let _osaPrev2 = new Int16Array(256)
+let _osaPrev = new Int16Array(256)
+let _osaCur = new Int16Array(256)
+
 /** Optimal-string-alignment distance: edits plus adjacent transpositions. */
-function editDistance(a, b) {
-  const rows = a.length + 1
-  const cols = b.length + 1
-  const d = Array.from({ length: rows }, () => new Array(cols).fill(0))
-  for (let i = 0; i < rows; i++) d[i][0] = i
-  for (let j = 0; j < cols; j++) d[0][j] = j
-  for (let i = 1; i < rows; i++) {
-    for (let j = 1; j < cols; j++) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1
-      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost)
-      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
-        d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1)
-      }
-    }
+function editDistance(a, b, limit = Infinity) {
+  const la = a.length
+  const lb = b.length
+  if (Math.abs(la - lb) > limit) return limit + 1
+  if (_osaPrev.length < lb + 1) {
+    const size = lb + 1
+    _osaPrev2 = new Int16Array(size)
+    _osaPrev = new Int16Array(size)
+    _osaCur = new Int16Array(size)
   }
-  return d[a.length][b.length]
+  let prev2 = _osaPrev2
+  let prev = _osaPrev
+  let cur = _osaCur
+  for (let j = 0; j <= lb; j++) prev[j] = j
+  for (let i = 1; i <= la; i++) {
+    cur[0] = i
+    let rowMin = i
+    const ai = a.charCodeAt(i - 1)
+    for (let j = 1; j <= lb; j++) {
+      const cost = ai === b.charCodeAt(j - 1) ? 0 : 1
+      let v = prev[j] + 1
+      const left = cur[j - 1] + 1
+      if (left < v) v = left
+      const diag = prev[j - 1] + cost
+      if (diag < v) v = diag
+      if (i > 1 && j > 1 && ai === b.charCodeAt(j - 2) && a.charCodeAt(i - 2) === b.charCodeAt(j - 1)) {
+        const transposed = prev2[j - 2] + 1
+        if (transposed < v) v = transposed
+      }
+      cur[j] = v
+      if (v < rowMin) rowMin = v
+    }
+    if (rowMin > limit) return limit + 1
+    const swap = prev2
+    prev2 = prev
+    prev = cur
+    cur = swap
+  }
+  return prev[lb]
 }
 
 /**
@@ -725,8 +787,13 @@ function editDistance(a, b) {
  */
 export function fuzzyScore(input, text) {
   const tokens = (String(input || '').toLowerCase().match(/[a-z0-9_]+/g) || []).slice(0, 8)
-  const words = (String(text || '').toLowerCase().match(/[a-z0-9_]+/g) || []).slice(0, 4000)
-  if (!tokens.length || !words.length) return null
+  // Keep the scan bounded even for a very large campaign document; search
+  // text rarely approaches this many words, and longer tokens are the ones
+  // most likely to miss, so checking them first bails earlier.
+  tokens.sort((a, b) => b.length - a.length)
+  const rawWords = (String(text || '').toLowerCase().match(/[a-z0-9_]+/g) || []).slice(0, 512)
+  if (!tokens.length || !rawWords.length) return null
+  const words = rawWords.length > 64 ? [...new Set(rawWords)] : rawWords
   let total = 0
   for (const token of tokens) {
     const allowance = fuzzyAllowance(token.length)
@@ -735,7 +802,7 @@ export function fuzzyScore(input, text) {
       if (word === token) { best = 0; break }
       if (word.startsWith(token) || token.startsWith(word)) { best = Math.min(best, 1); continue }
       if (Math.abs(word.length - token.length) > allowance) continue
-      const distance = editDistance(token, word)
+      const distance = editDistance(token, word, allowance)
       if (distance <= allowance) best = Math.min(best, distance)
     }
     if (best === Infinity) return null

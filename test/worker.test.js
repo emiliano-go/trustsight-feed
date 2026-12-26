@@ -1,7 +1,7 @@
 import { env, SELF } from 'cloudflare:test'
 import { beforeEach, describe, expect, it } from 'vitest'
 import worker, { readBodyCapped } from '../worker/index.js'
-import { alertingClusters, baseSlug, buildSearchText, campaignCommon, ftsQuery, fuzzyScore, isTrustSightNotification, packageFacts, packageHistory, parseNotification, pickHeadline, summarize } from '../worker/lib.js'
+import { alertingClusters, baseSlug, buildEventIndex, buildSearchText, campaignCommon, ftsQuery, fuzzyScore, isTrustSightNotification, packageFacts, packageHistory, packageMentions, parseNotification, pickHeadline, summarize } from '../worker/lib.js'
 import { ingestDocument, MAX_FUTURE_SKEW_SECONDS, REPLAY_WINDOW_SECONDS, verifyIngest } from '../worker/ingest.js'
 
 function messageEvent(overrides = {}) {
@@ -69,6 +69,25 @@ describe('lib parsing', () => {
     expect(fuzzyScore('pgadmni', 'pgadmin4-server')).toBe(2)
     expect(fuzzyScore('pkg', 'some-pkg')).toBe(0)
     expect(fuzzyScore('zzzz', 'hot-pkg')).toBeNull()
+  })
+
+  it('indexes every exact package mention and skips non-alert clusters', () => {
+    const payload = {
+      alerts: [{ package: 'alert-pkg', rule_id: 'H088' }],
+      over_threshold: [{ package: 'over-pkg', rules: ['H001'] }],
+      refusals: [{ package: 'refused-pkg' }],
+      ioc_matches: [{ package: 'ioc-pkg' }],
+      campaign_cluster: [
+        { rule_id: 'G001', members: ['campaign-a', 'campaign-b'] },
+        { rule_id: 'G006', members: ['hub-a', 'hub-b'] },
+        { rule_id: 'G002', members: ['lonely'] },
+      ],
+      impersonation: [{ members: ['impostor-a', 'impostor-b'] }],
+    }
+    expect(packageMentions(payload).sort()).toEqual([
+      'alert-pkg', 'campaign-a', 'campaign-b', 'impostor-a', 'impostor-b',
+      'ioc-pkg', 'over-pkg', 'refused-pkg',
+    ])
   })
 
   it('treats context hubs and one-member clusters as not-campaigns', () => {
@@ -297,12 +316,18 @@ const INSERT_SQL = `INSERT INTO notifications
 
 async function seed(overrides = {}) {
   await env.DB.exec('DELETE FROM notifications')
+  await env.DB.exec('DELETE FROM notification_packages')
   const row = parseNotification({ ...messageEvent(), ...overrides })
   await env.DB.prepare(INSERT_SQL).bind(
     row.id, row.time, row.event, row.topic, row.title, row.priority, row.tags,
     row.day, row.slug, row.message_raw, row.payload, row.n_alerts,
     row.n_over_threshold, row.n_ioc, row.n_impersonation, row.search_text, 0
   ).run()
+  for (const packageName of buildEventIndex(JSON.parse(row.payload || '{}')).packages) {
+    await env.DB.prepare(
+      'INSERT OR IGNORE INTO notification_packages (package, slug, time) VALUES (?, ?, ?)'
+    ).bind(packageName, row.slug, row.time).run()
+  }
   return row
 }
 
@@ -600,7 +625,7 @@ describe('api endpoints', () => {
     expect(res.status).toBe(503)
     const body = await res.json()
     expect(body.ready).toBe(false)
-    expect(body.expected_schema).toBe('18')
+    expect(body.expected_schema).toBe('19')
     await env.DB.prepare("UPDATE meta SET value = '17' WHERE key = 'schema'").run()
   })
 
@@ -610,8 +635,8 @@ describe('api endpoints', () => {
     const body = await res.json()
     expect(body.status).toBe('ok')
     expect(body.db).toBe('ok')
-    expect(body.schema).toBe('18')
-    expect(body.expected_schema).toBe('18')
+    expect(body.schema).toBe('19')
+    expect(body.expected_schema).toBe('19')
     expect(body.ready).toBe(true)
     expect(body.last).toBe(1777723200)
     expect(res.headers.get('cache-control')).toBe('no-store')

@@ -146,10 +146,10 @@ const LIST_COLUMNS = `n.slug, n.time, n.event, n.title, n.day, n.priority, n.tag
   n.rowid AS _rowid`
 
 // A typo leaves FTS with no rows, so the fuzzy fallback rescans a bounded
-// window.  Once the corpus is large, only the newest window is scanned; older
-// typos are not found, which is the price of a bounded D1 read budget.
-const FUZZY_CANDIDATE_LIMIT = 5000
-const FUZZY_RECENT_LIMIT = 1000
+// newest window.  The scan is CPU-bound per candidate, so the window is kept
+// small; older typos are not found, which is the price of a bounded CPU and
+// D1 read budget.
+const FUZZY_CANDIDATE_LIMIT = 250
 const MAX_QUERY_CHARS = 200
 
 function asInt(value) {
@@ -174,7 +174,7 @@ async function fuzzyWindow(env) {
   const total = Number(row.total)
   if (!Number.isFinite(total)) return FUZZY_CANDIDATE_LIMIT
   if (total <= 0) return 0
-  return total > FUZZY_CANDIDATE_LIMIT ? FUZZY_RECENT_LIMIT : total
+  return Math.min(total, FUZZY_CANDIDATE_LIMIT)
 }
 
 /** One paginated query shared by every list endpoint. */
@@ -355,18 +355,16 @@ async function byDate(env, url, date, timeframe) {
 
 async function packageHistoryResponse(env, name) {
   if (!PACKAGE_RE.test(name)) return json({ error: 'bad_package' }, 400)
-  const fts = ftsQuery(name)
-  if (!fts) return json({ package: name, ...packageHistory([], name) })
-  // The FTS match is a prefix, so read a bounded window and let the exact
-  // package check in packageHistory discard the false positives.
+  // Package mentions are indexed at ingest, so history is an exact indexed
+  // read instead of parsing every FTS prefix candidate's full payload.
   const { results } = await env.DB.prepare(
     `SELECT n.slug, n.time, n.event, n.title, n.payload
-       FROM notifications n
-       JOIN notifications_fts f ON f.rowid = n.rowid
-      WHERE f.notifications_fts MATCH ?
+       FROM notification_packages np
+       JOIN notifications n ON n.slug = np.slug
+      WHERE np.package = ?
       ORDER BY n.time DESC, n.rowid ASC
       LIMIT 500`
-  ).bind(fts).all()
+  ).bind(name).all()
   return json({ package: name, ...packageHistory(results || [], name) })
 }
 
@@ -873,23 +871,65 @@ async function checkpointProof(env, id, url) {
     'SELECT * FROM feed_checkpoints WHERE id = ? AND complete = 1'
   ).bind(checkpointId).first()
   if (!checkpoint) return json({ error: 'not_found' }, 404)
-  const { results } = await env.DB.prepare(
-    `SELECT slug, leaf_hash, leaf_index
+  const leafRow = await env.DB.prepare(
+    `SELECT leaf_hash, leaf_index
        FROM feed_checkpoint_leaves
-      WHERE checkpoint_id = ?
-      ORDER BY leaf_index ASC`
-  ).bind(checkpointId).all()
-  const rows = results || []
-  const index = rows.findIndex((row) => row.slug === slug)
-  if (index < 0) return json({ error: 'not_in_checkpoint' }, 404)
-  const { path, root } = await merkleProof(rows.map((row) => row.leaf_hash), index)
+      WHERE checkpoint_id = ? AND slug = ?`
+  ).bind(checkpointId, slug).first()
+  if (!leafRow) return json({ error: 'not_in_checkpoint' }, 404)
+  const index = Number(leafRow.leaf_index)
+  const count = Number(checkpoint.count) || 0
+  const path = []
+  if (count > 1) {
+    const { results: levelRows } = await env.DB.prepare(
+      `SELECT level, hashes_json FROM feed_checkpoint_levels
+        WHERE checkpoint_id = ? ORDER BY level ASC`
+    ).bind(checkpointId).all()
+    const stored = new Map((levelRows || []).map((row) => [Number(row.level), JSON.parse(row.hashes_json)]))
+    if (stored.size === 0 && count > 2) {
+      // Checkpoints created before levels were persisted still verify by
+      // rebuilding their tree from the stored leaves.
+      const { results } = await env.DB.prepare(
+        `SELECT leaf_hash FROM feed_checkpoint_leaves
+          WHERE checkpoint_id = ? ORDER BY leaf_index ASC`
+      ).bind(checkpointId).all()
+      const legacy = await merkleProof((results || []).map((row) => row.leaf_hash), index)
+      path.push(...legacy.path)
+    } else {
+      let cursor = index
+      let remaining = count
+      let level = 0
+      while (remaining > 1) {
+        const siblingIndex = cursor % 2 === 0 ? cursor + 1 : cursor - 1
+        let siblingHash
+        if (level === 0) {
+          if (siblingIndex >= 0 && siblingIndex < count) {
+            const row = await env.DB.prepare(
+              `SELECT leaf_hash FROM feed_checkpoint_leaves
+                WHERE checkpoint_id = ? AND leaf_index = ?`
+            ).bind(checkpointId, siblingIndex).first()
+            siblingHash = row ? row.leaf_hash : leafRow.leaf_hash
+          } else {
+            siblingHash = leafRow.leaf_hash
+          }
+        } else {
+          const hashes = stored.get(level) || []
+          siblingHash = hashes[siblingIndex] || hashes[cursor]
+        }
+        path.push({ position: cursor % 2 === 0 ? 'right' : 'left', hash: siblingHash })
+        cursor = Math.floor(cursor / 2)
+        remaining = Math.ceil(remaining / 2)
+        level += 1
+      }
+    }
+  }
   return json({
     checkpoint_id: checkpointId,
     slug,
-    leaf_hash: rows[index].leaf_hash,
+    leaf_hash: leafRow.leaf_hash,
     leaf_index: index,
     audit_path: path,
-    root_hash: root,
+    root_hash: checkpoint.root_hash,
     checkpoint_root: checkpoint.root_hash,
   })
 }

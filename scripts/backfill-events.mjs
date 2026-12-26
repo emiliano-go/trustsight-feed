@@ -61,8 +61,9 @@ const MAINTAINER_COLUMNS = ['maintainer_key', 'maintainer', 'package',
 const IOC_COLUMNS = ['indicator', 'package', 'time', 'slug']
 const RULE_COLUMNS = ['package', 'rule_id', 'severity', 'weight', 'file', 'line',
   'reason', 'source', 'campaign_id', 'time', 'slug']
-// Bump when a new derived table is added: the old rowid marker would skip
-// notifications that predate the table.
+const PACKAGE_COLUMNS = ['package', 'slug', 'time']
+// Bump when a new derived table is added unless the migration already
+// backfilled it (notification_packages is backfilled by migration 0019).
 const INDEX_VERSION = '2'
 
 async function flush(events) {
@@ -82,6 +83,7 @@ async function flush(events) {
   push('maintainer_events', MAINTAINER_COLUMNS, events.maintainers)
   push('ioc_events', IOC_COLUMNS, events.iocs)
   push('rule_events', RULE_COLUMNS, events.rules)
+  push('notification_packages', PACKAGE_COLUMNS, events.packages)
   for (const statement of chunks) await query(statement.sql, statement.params)
 }
 
@@ -105,7 +107,7 @@ while (processed < limit) {
   )
   const rows = page.results || []
   if (!rows.length) break
-  const events = { campaigns: [], maintainers: [], iocs: [], rules: [] }
+  const events = { campaigns: [], maintainers: [], iocs: [], rules: [], packages: [] }
   for (const row of rows) {
     let payload = {}
     try { payload = JSON.parse(row.payload || '{}') } catch { continue }
@@ -115,6 +117,7 @@ while (processed < limit) {
     for (const event of index.maintainers) events.maintainers.push({ ...event, ...stamp })
     for (const event of index.iocs) events.iocs.push({ ...event, ...stamp })
     for (const event of index.rules) events.rules.push({ ...event, ...stamp })
+    for (const packageName of index.packages) events.packages.push({ package: packageName, ...stamp })
   }
   await flush(events)
   lastRowid = Number(rows[rows.length - 1].rowid)
