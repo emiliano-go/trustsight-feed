@@ -36,7 +36,11 @@ describe('the generated rule catalog', () => {
   it('keeps emitted rules out of the not-emitted bucket', () => {
     const silent = Object.values(catalog).filter((rule) => rule.emitted === false)
     expect(silent.map((rule) => rule.id).sort()).toEqual(
-      ['H005', 'H006', 'H007', 'H008', 'H009', 'H010', 'H011', 'H012', 'H013', 'H014', 'H028'],
+      [
+        'A017', 'G017', 'G018',
+        'H005', 'H006', 'H007', 'H008', 'H009', 'H010', 'H011', 'H012', 'H013', 'H014', 'H028',
+        'H110', 'H111', 'H112', 'H113', 'H114', 'H115', 'H116', 'H117',
+      ],
     )
   })
 })
