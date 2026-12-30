@@ -127,12 +127,21 @@
     "description": "This is the upstream lane's xz 5.6.x shape: the release tarball carried automake fragments that did not exist in the tag. Automatic forge archives are generated from the tree and cannot diverge this way, so they are out of scope.",
     "docsUrl": "https://docs.trustsight.org/rules/artifact/#a016"
   },
+  "a017": {
+    "id": "A017",
+    "name": "eBPF Kernel-Load Capable Artifact",
+    "severity": "",
+    "emitted": false,
+    "categoryTitle": "Artifact",
+    "description": "The built artifact ships a hook, unit or script that *loads* a program into the kernel (`bpftool prog load`, `tc filter add ... bpf`, XDP attach, a bpffs pin path), beyond merely containing an eBPF object (A008). Added 12/12/2026 for the GhostMap rootkit, which blinds user-space by manipulating kernel data. Legitimate tracing tools from established maintainers are the expected false-positive class.",
+    "docsUrl": "https://docs.trustsight.org/rules/artifact/#a017"
+  },
   "c001": {
     "id": "C001",
     "name": "Checksum Changed Without Source Change With Stable Version",
     "severity": "HIGH",
     "categoryTitle": "Integrity and Verification",
-    "description": "A checksum changed with no corresponding version or source change is anomalous. It suggests the tarball content changed without an upstream version bump, which is a red flag for supply-chain compromise. A version move alone no longer stands the signal down when the bump is used as cover: a routine bump that also starts downloading or running something keeps the HIGH finding. Gated by `[thresholds] c001.require_capability_signal` (default true); set it false to restore the historical \"every bump is C002\" rule.",
+    "description": "A checksum changed with no corresponding version or source change is anomalous. It suggests the tarball content changed without an upstream version bump, which is a red flag for supply-chain compromise. A version bump is C002 even when it also adds a fetch or a script execution; C001 never fires across a version move.",
     "docsUrl": "https://docs.trustsight.org/rules/integrity/#c001"
   },
   "c002": {
@@ -407,6 +416,14 @@
     "description": "The operator owns the host and path prefix, not the whole forge. A package that declares the same host under another owner is reported at weight 0 (anergic) until calibrated.",
     "docsUrl": "https://docs.trustsight.org/rules/integrity/#c035"
   },
+  "c036": {
+    "id": "C036",
+    "name": "Version Bump Used As Cover For New Capability",
+    "severity": "MEDIUM",
+    "categoryTitle": "Integrity and Verification",
+    "description": "A routine version bump refreshes checksums without adding a capability. A bump that also starts downloading or running a new file is the checksum-refresh shape used as cover, so it is reported at MEDIUM and scored. C001 owns the stable-version shape and C002 owns the ordinary bump.",
+    "docsUrl": "https://docs.trustsight.org/rules/integrity/#c036"
+  },
   "coverage": {
     "id": "COVERAGE",
     "name": "Coverage Gap",
@@ -452,7 +469,7 @@
     "name": "Official-Repo Name Shadow",
     "severity": "MEDIUM",
     "categoryTitle": "Naming and Dependencies",
-    "description": "H064 and D004 own the *added* ``provides``/``replaces``/``conflicts``. This rule owns the claim the recipe carries now: a split output whose name pacman already resolves elsewhere, a reservation or rename that predates the diff, or a conflict whose target became an official package after the recipe declared it. The variant carve-out is the ordinary pattern - ``foo-git`` providing or conflicting ``foo`` is suppressed - and a soname (``libfoo.so``) is not a package claim, so the finding names a name claim that stands alone. \"Established\" is official-repo membership, falling back to the dependency observation proxy exactly as H064 does, and cold start fires nothing. Weight 0 until the benign corpus calibrates it; the recipe's current text is read on the fresh path, the incremental path and ``trustsight lint``.",
+    "description": "H064 and D004 own the *added* ``provides``/``replaces``. This rule owns the claim the recipe carries now: a split output whose name pacman already resolves elsewhere, a reservation or rename that predates the diff, or a conflict whose target became an official package after the recipe declared it. The variant carve-out is the ordinary pattern - ``foo-git`` providing or conflicting ``foo`` is suppressed - and a soname (``libfoo.so``) is not a package claim, so the finding names a name claim that stands alone. \"Established\" is official-repo membership, falling back to the dependency observation proxy exactly as H064 does, and cold start fires nothing. Weight 0 until the benign corpus calibrates it; the recipe's current text is read on the fresh path, the incremental path and ``trustsight lint``.",
     "docsUrl": "https://docs.trustsight.org/rules/naming-and-dependency/#d005"
   },
   "e001": {
@@ -606,6 +623,24 @@
     "categoryTitle": "Correlation",
     "description": "This is **bystander activation** as an analogy, not an accusation. A specific payload signal in one package is the antigen-bearing focus; the account is the local environment; the other packages are antigen-nonspecific bystanders. The finding names the account and the sibling packages so a reader can look at the account once, without treating any sibling as malicious.",
     "docsUrl": "https://docs.trustsight.org/rules/correlation/#g016"
+  },
+  "g017": {
+    "id": "G017",
+    "name": "Cross-Package Conditional Pairing",
+    "severity": "",
+    "emitted": false,
+    "categoryTitle": "Correlation",
+    "description": "Two packages from different maintainers, linked to each other, where one carries an opaque companion blob and the other carries the loader that consumes it; neither scores alone, the pair does. Added 12/12/2026 for DevGating, whose two halves - payload-as-config in one account's package, unpickling code in another's - share no host, literal or payload signal for G002/G012/G013 to join on. Complementarity, not similarity, is the join.",
+    "docsUrl": "https://docs.trustsight.org/rules/correlation/#g017"
+  },
+  "g018": {
+    "id": "G018",
+    "name": "Token-Worm Burst Window",
+    "severity": "",
+    "emitted": false,
+    "categoryTitle": "Correlation",
+    "description": "At least three packages from at least two unrelated maintainers gain the same stealer shape (CI workflow or postinstall credential theft) within a 24-hour window. Added 12/12/2026 for the November 2026 GitHub-token worm (4,837 compromised accounts, 61,764 probe PRs) and October's GhostAction. Slow, unrelated adoptions of similar packaging do not meet the window.",
+    "docsUrl": "https://docs.trustsight.org/rules/correlation/#g018"
   },
   "h001": {
     "id": "H001",
@@ -1127,7 +1162,7 @@
     "name": "Provides/Replaces Scope Expansion",
     "severity": "HIGH",
     "categoryTitle": "Naming and Dependencies",
-    "description": "Claiming another project's name redirects installs of that name to this package. A `conflicts` entry only refuses co-installation and never claims to be the target, so it is INFO at weight 0 whatever the target's popularity; a drop-in replacement that conflicts the package it replaces must not read as a name grab. A `provides`/`replaces` claim on the same name still scores. Relatedness suppresses the obvious false positive: variant, companion and sibling stems of the package's own name never fire. Cold start cannot fire either branch, since neither corpus nor pacman data exists to establish what is established. H064 always runs; D004 owns the `provides`/`replaces` claim and may double-report when it is enabled (it is, by default).",
+    "description": "Claiming another project's name redirects installs of that name to this package. A `conflicts` entry only refuses co-installation and never claims to be the target, so it is not a scope expansion and is not reported here; a drop-in replacement that conflicts the package it replaces must not read as a name grab. Relatedness suppresses the obvious false positive: variant, companion and sibling stems of the package's own name never fire. Cold start cannot fire either branch, since neither corpus nor pacman data exists to establish what is established. H064 always runs; D004 owns the `provides`/`replaces` claim and may double-report when it is enabled (it is, by default).",
     "docsUrl": "https://docs.trustsight.org/rules/naming-and-dependency/#h064"
   },
   "h065": {
@@ -1489,6 +1524,78 @@
     "categoryTitle": "Fetch and Execution",
     "description": "The 2025 CHAOS RAT packages used this shape: an otherwise ordinary recipe added a patch repository under the uploader's account and ran a helper from that checkout. H105 catches the same act after an ownership change; this rule catches a new or unchanged package where the secondary source is the only unusual input.",
     "docsUrl": "https://docs.trustsight.org/rules/fetch-and-execution/#h109"
+  },
+  "h110": {
+    "id": "H110",
+    "name": "Environment-Keyed Dormancy",
+    "severity": "",
+    "emitted": false,
+    "categoryTitle": "Deception and Anti-Analysis",
+    "description": "A fetch, decode or execute sink is gated on whether an unrelated tool or module is present in the environment (`command -v`, a `python -c` import probe, a `sys.modules`/`find_spec` check), and does nothing otherwise. Added 12/12/2026 for the DevGating PyPI campaign, where the payload decrypts only when a victim dependency such as `requests`/`urllib3` is already loaded, so a scanner importing the package alone sees inert code. Feature detection for a documented build tool (ninja, meson, cmake) and `sysconfig` path queries are not this rule.",
+    "docsUrl": "https://docs.trustsight.org/rules/deception/#h110"
+  },
+  "h111": {
+    "id": "H111",
+    "name": "Split Companion Gating",
+    "severity": "",
+    "emitted": false,
+    "categoryTitle": "Fetch and Execution",
+    "description": "A deserialisation loader (`pickle.load`, `marshal.load`, `torch.load`) consumes an opaque companion data file shipped as configuration, alongside a fetch/exec sink. Added 12/12/2026: DevGating split the payload across two packages from two accounts, the blob in one package's `default.config` and the unpickling code in another. Loading the package's own model file with no sink in the change is ordinary.",
+    "docsUrl": "https://docs.trustsight.org/rules/fetch-and-execution/#h111"
+  },
+  "h112": {
+    "id": "H112",
+    "name": "Interpreter-Start Persistence",
+    "severity": "",
+    "emitted": false,
+    "categoryTitle": "Install and Persistence",
+    "description": "The recipe writes a `.pth` file into site-packages, a `sitecustomize`/`usercustomize` module, an rc file, `LD_PRELOAD`, or a user systemd unit, so code runs at every interpreter or shell start and survives uninstalling the package. Added 12/12/2026 for DevGating's `.pth` persistence. Backing up an existing rc file (`cp -n ~/.bashrc{,.bak}`) is not this rule.",
+    "docsUrl": "https://docs.trustsight.org/rules/install-and-persist/#h112"
+  },
+  "h113": {
+    "id": "H113",
+    "name": "Mutable-Store Or No-URL Fetch",
+    "severity": "",
+    "emitted": false,
+    "categoryTitle": "Fetch and Execution",
+    "description": "Content is fetched from a mutable JSON/paste store (`npoint.io`, pastebin-style hosts) or a bare IP-literal host, where the operator can rewrite the content at any time and no checksum pins it. Severity rises when the fetched content is executed or decoded in the same step. Added 12/12/2026 for DevGating's npoint.io stage-2 and the November 2026 token-worm's raw-IP exfiltration.",
+    "docsUrl": "https://docs.trustsight.org/rules/fetch-and-execution/#h113"
+  },
+  "h114": {
+    "id": "H114",
+    "name": "Credential Minting Reach",
+    "severity": "",
+    "emitted": false,
+    "categoryTitle": "Fetch and Execution",
+    "description": "A build or install step reads a credential store (`~/.aws`, gcloud config, `gh auth token`, cloud env secrets) and also calls a mint/escalate API (`create-access-key`, assume-role, federated token), or the same change has network egress. Extends H107 with the minting reach seen in the November 2026 GitHub-token worm, where stolen secrets were traded for fresh cloud keys that outlive the run. Reading a package's own configuration with no mint and no egress is not this rule.",
+    "docsUrl": "https://docs.trustsight.org/rules/fetch-and-execution/#h114"
+  },
+  "h115": {
+    "id": "H115",
+    "name": "Probe-Then-Revert Shape",
+    "severity": "",
+    "emitted": false,
+    "categoryTitle": "Correlation",
+    "description": "Cycle lane: a package gained a stealer-shaped CI-workflow or postinstall change and a later commit reverted it clean, so the branch looks untouched. Added 12/12/2026 for GhostAction and the November 2026 GitHub-token worm, which probed write access with a `docs: dependency audit notes` PR and then reverted. A single diff cannot show a revert, so this rule fires only in the cycle correlation pass.",
+    "docsUrl": "https://docs.trustsight.org/rules/correlation/#h115"
+  },
+  "h116": {
+    "id": "H116",
+    "name": "Anti-Sandbox Absence Check",
+    "severity": "",
+    "emitted": false,
+    "categoryTitle": "Deception and Anti-Analysis",
+    "description": "The recipe checks for a sandbox, container, VM or debugger (`/.dockerenv`, `TracerPid`, `systemd-detect-virt`) and only then reaches a payload sink. Extends H012/H067 with the absence form used by DevGating-era loaders. A bare `systemd-detect-virt` query with no sink is ordinary.",
+    "docsUrl": "https://docs.trustsight.org/rules/deception/#h116"
+  },
+  "h117": {
+    "id": "H117",
+    "name": "In-Memory Execution Sink",
+    "severity": "",
+    "emitted": false,
+    "categoryTitle": "Fetch and Execution",
+    "description": "Code is executed without an on-disk file: `memfd_create`, `ctypes.CDLL` on an anonymous descriptor, `dlopen` of a reconstructed blob, an eBPF program load, or an interpreter `-c` invocation of decoded code. Added 12/12/2026 for DevGating's in-memory Python execution and GhostMap's eBPF loading. The companion reconstruction rules (H068/H069) describe how the code was rebuilt; this rule names the sink.",
+    "docsUrl": "https://docs.trustsight.org/rules/fetch-and-execution/#h117"
   },
   "m001": {
     "id": "M001",
